@@ -31,6 +31,18 @@ if 'codezislock' not in s:
         </activity>''', 1)
 m.write_text(s)
 
+# ---- Debug builds only: allow http:// so the app can reach a laptop on Wi-Fi ----
+# (Release builds keep Android's default: https only.)
+d = pathlib.Path('android/app/src/debug/AndroidManifest.xml')
+if d.exists():
+    t = d.read_text()
+    if 'usesCleartextTraffic' not in t:
+        if '<application' in t:
+            t = t.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+        else:
+            t = t.replace('</manifest>', '    <application android:usesCleartextTraffic="true" />\n</manifest>', 1)
+        d.write_text(t)
+
 # ---- Android minSdk 21 (mobile_scanner) ----
 for g in ['android/app/build.gradle.kts', 'android/app/build.gradle']:
     p = pathlib.Path(g)
