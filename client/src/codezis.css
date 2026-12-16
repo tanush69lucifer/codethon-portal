@@ -520,3 +520,31 @@
   .exam-body { display: none !important; }
   .cz-watermark { opacity: 0.6; }
 }
+
+/* AI canary: hidden from people, still part of the page text (copied with the statement,
+   read by AI tools that scan the page). Not display:none, which would drop it from copies. */
+.cz-canary {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  opacity: 0.01;
+  pointer-events: none;
+}
+
+/* Lobby: phone lock step */
+.cz-phone-steps { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.cz-phone-qr { display: grid; place-items: center; padding: 10px; background: #fff; border-radius: 14px; width: 200px; height: 200px; margin: 0 auto; }
+.cz-phone-qr img { display: block; image-rendering: pixelated; }
+.cz-phone-qr-ph { width: 180px; height: 180px; display: grid; place-items: center; color: #555; font-size: 13px; }
+.cz-phone-ok { display: flex; align-items: center; gap: 8px; color: var(--ok); font-weight: 600; }
+.cz-phone-ok.muted { color: inherit; font-weight: 400; }
+
+/* Phones: keep the top bar inside the screen (avatar + icon-only log out). */
+@media (max-width: 520px) {
+  .cz .topbar { padding: 0 14px; gap: 10px; }
+  .topbar-name, .topbar-logout-label { display: none; }
+}

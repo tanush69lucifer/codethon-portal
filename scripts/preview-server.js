@@ -24,9 +24,15 @@ const contest = {
   startAt: iso(START - 3600e3), endAt: iso(START + 7200e3),
   instructions: 'Answer all MCQs, then solve the problems in **Java 21**.',
   mcq: { marks: 4, negative: 1 },
-  proctoring: { requireFullscreen: false, blockPaste: true, browserPolicy: 'ANY' },
+  proctoring: { requireFullscreen: false, blockPaste: true, browserPolicy: 'ANY', phoneLock: 'OPTIONAL' },
 };
 let attempt = { status: 'NOT_STARTED' };
+// Phone lock demo: a "phone" pairs and locks itself ~6 s after the QR is shown.
+let phone = { state: 'NONE', qrAt: 0 };
+const phoneNow = () => {
+  if (phone.state === 'WAITING' && now() - phone.qrAt > 6000) phone = { ...phone, state: 'LOCKED', model: 'Demo phone' };
+  return { mode: 'OPTIONAL', state: phone.state, model: phone.model || '', platform: 'android' };
+};
 const QS = [
   ['What does this program print?\n\n```java\nint x = 5;\nSystem.out.println(x++ + ++x);\n```', ['10', '11', '12', '13']],
   ['Which statement about Java Strings is true?', ['Strings are mutable', 'Strings are immutable', 'concat edits in place', '`==` compares contents']],
@@ -54,6 +60,12 @@ function api(method, url, body) {
   if (url.startsWith('/auth/')) return {};
   if (url === '/c/contests') return { items: [{ contest, attempt }], serverNow: now() };
   if (url === '/c/contests/c1') return { contest, attempt, browser: { seb: false }, counts: { mcq: 30, problems: 3 }, serverNow: now() };
+  if (url === '/c/contests/c1/phone') return phoneNow();
+  if (url === '/c/contests/c1/phone/qr') {
+    phone = { state: 'WAITING', qrAt: now() };
+    return { qr: 'https://codezis.genzis.in/lock#preview-demo-token-0000', expiresAt: iso(now() + 600e3) };
+  }
+  if (url === '/c/contests/c1/phone/skip') { phone = { state: 'SKIPPED' }; return { state: 'SKIPPED' }; }
   if (url === '/c/contests/c1/start') {
     if (attempt.status === 'NOT_STARTED') attempt = { status: 'IN_PROGRESS', startedAt: iso(now()), deadlineAt: iso(now() + 90 * 60e3) };
     return { ok: true };

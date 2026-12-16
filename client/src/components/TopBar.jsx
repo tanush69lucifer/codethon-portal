@@ -32,8 +32,8 @@ export default function TopBar({ children, spectrum = false }) {
         <span className="topbar-avatar" aria-hidden="true">{initials(name)}</span>
         <span className="topbar-name">{name}</span>
       </span>
-      <button className="btn sm ghost" onClick={logout}>
-        <IconLogout size={14} /> Log out
+      <button className="btn sm ghost" onClick={logout} aria-label="Log out">
+        <IconLogout size={14} /> <span className="topbar-logout-label">Log out</span>
       </button>
     </header>
   );

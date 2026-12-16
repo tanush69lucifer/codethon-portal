@@ -13,10 +13,12 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const { checkSeb } = require('../middleware/seb');
 const { ApiError, asyncHandler, send, validate, requireObjectId, isObjectId } = require('../utils/http');
 const { shuffled, range } = require('../services/shuffle');
+const phoneLock = require('../services/phoneLock');
+const { encodeTag, markText, canaryFor, canaryHtml, findCanary } = require('../services/leakmark');
 
 router.use(requireAuth, requireRole('CANDIDATE'));
 
-const PUBLIC_CONTEST_FIELDS = 'title slug category instructions startAt endAt durationMin mcq coding proctoring.browserPolicy proctoring.requireFullscreen proctoring.blockPaste proctoring.lockAfterViolations sebConfigFileName published';
+const PUBLIC_CONTEST_FIELDS = 'title slug category instructions startAt endAt durationMin mcq coding proctoring.browserPolicy proctoring.requireFullscreen proctoring.blockPaste proctoring.lockAfterViolations proctoring.phoneLock sebConfigFileName published';
 
 // ---------- helpers ----------
 
@@ -172,6 +174,10 @@ router.post(
     const seb = enforceBrowser(req, contest);
 
     if (attempt.status === 'NOT_STARTED') {
+      const mode = contest.proctoring.phoneLock;
+      if (!phoneLock.phoneOk(phoneLock.phoneState(attempt, mode, now), mode)) {
+        throw new ApiError(409, 'PHONE_NOT_LOCKED', 'Lock your phone with the Codezis Lock app first (scan the QR in the lobby).');
+      }
       if (now < new Date(contest.startAt).getTime()) throw new ApiError(409, 'NOT_OPEN', 'The contest has not started yet');
       if (now > new Date(contest.endAt).getTime()) throw new ApiError(409, 'CLOSED', 'The contest window is over');
 
@@ -215,6 +221,8 @@ router.get(
   requireObjectId('contestId'),
   asyncHandler(async (req, res) => {
     const { contest, attempt } = await activeContext(req);
+    const tag = contest.proctoring.leakMark !== false ? encodeTag(String(attempt._id)) : '';
+    const mark = (text) => (tag && text ? markText(text, tag) : text);
     const [mcqs, problems] = await Promise.all([
       Mcq.find({ contestId: contest._id }).select('text options marks').lean(),
       Problem.find({ contestId: contest._id })
@@ -232,11 +240,18 @@ router.get(
         const optOrder = attempt.optionOrders?.[String(q._id)] || range(q.options.length);
         return {
           _id: q._id,
-          text: q.text,
+          text: mark(q.text),
           marks: q.marks ?? contest.mcq.marks,
-          options: optOrder.filter((i) => i < q.options.length).map((i) => ({ id: i, text: q.options[i] })),
+          options: optOrder.filter((i) => i < q.options.length).map((i) => ({ id: i, text: mark(q.options[i]) })),
         };
       });
+    const canary = contest.proctoring.aiCanary !== false ? canaryHtml(canaryFor(attempt._id)) : '';
+    const paperProblems = problems.map((p) => ({
+      ...p,
+      statement: mark(p.statement) + canary,
+      inputFormat: mark(p.inputFormat),
+      outputFormat: mark(p.outputFormat),
+    }));
 
     send(res, {
       contest: {
@@ -264,7 +279,7 @@ router.get(
         ),
       },
       mcqs: paperMcqs,
-      problems,
+      problems: paperProblems,
       serverNow: Date.now(),
     });
   })
@@ -305,6 +320,27 @@ router.put(
 
 const sha256 = (text) => crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
 
+/** Flags code that followed the hidden AI note in the statement. Never blocks the request. */
+async function checkAiCanary({ contest, attempt, problemId, code, kind }) {
+  if (contest.proctoring.aiCanary === false) return;
+  const hit = findCanary(code, canaryFor(attempt._id));
+  if (!hit) return;
+  try {
+    await ProctorEvent.create({
+      contestId: contest._id,
+      attemptId: attempt._id,
+      userId: attempt.userId,
+      code: 'AI_CANARY',
+      severity: 'HIGH',
+      counted: false, // review by a human, never auto-lock on this alone
+      meta: { problemId: String(problemId), kind, match: hit.match, token: hit.token },
+    });
+    await Attempt.updateOne({ _id: attempt._id }, { $inc: { aiCanaryHits: 1 } });
+  } catch {
+    /* flagging must never break a submission */
+  }
+}
+
 const runSchema = z.object({
   code: z.string().min(1).max(config.limits.maxCodeBytes),
   input: z.string().max(config.limits.maxCustomInputBytes).nullable().optional(),
@@ -332,6 +368,7 @@ router.post(
       codeHash: sha256(req.body.code),
       customInput: req.body.input ?? null,
     });
+    checkAiCanary({ contest, attempt, problemId: problem._id, code: req.body.code, kind: 'RUN' });
     await Attempt.updateOne({ _id: attempt._id }, { $set: { [`codeDrafts.${problem._id}`]: req.body.code } });
     send(res, { submissionId: sub._id }, 202);
   })
@@ -368,6 +405,7 @@ router.post(
       code: req.body.code,
       codeHash: sha256(req.body.code),
     });
+    checkAiCanary({ contest, attempt, problemId: problem._id, code: req.body.code, kind: 'SUBMIT' });
     await Attempt.updateOne({ _id: attempt._id }, { $set: { [`codeDrafts.${problem._id}`]: req.body.code } });
     send(res, { submissionId: sub._id }, 202);
   })
@@ -413,6 +451,69 @@ router.get(
   })
 );
 
+// ---------- phone lock (QR pairing from the lobby) ----------
+
+function phoneView(attempt, mode) {
+  const p = attempt.phone || {};
+  const state = phoneLock.phoneState(attempt, mode);
+  return {
+    mode: mode || 'OFF',
+    state,
+    ok: phoneLock.attemptPhoneOk(attempt, state, mode),
+    platform: p.platform || '',
+    model: p.model || '',
+    pairExpiresAt: p.pairedAt ? null : p.pairExpiresAt || null,
+  };
+}
+
+router.get(
+  '/contests/:contestId/phone',
+  requireObjectId('contestId'),
+  asyncHandler(async (req, res) => {
+    const contest = await loadContest(req.params.contestId);
+    const attempt = await loadAttempt(contest._id, req.user.id);
+    send(res, phoneView(attempt, contest.proctoring.phoneLock));
+  })
+);
+
+// New QR. Replaces any earlier QR; a phone that is already paired keeps working
+// unless `repair` is true (lost / changed phone before the test starts).
+router.post(
+  '/contests/:contestId/phone/qr',
+  requireObjectId('contestId'),
+  validate(z.object({ repair: z.boolean().optional() })),
+  asyncHandler(async (req, res) => {
+    const contest = await loadContest(req.params.contestId);
+    const mode = contest.proctoring.phoneLock;
+    if (!mode || mode === 'OFF') throw new ApiError(409, 'PHONE_OFF', 'Phone lock is not used in this contest');
+    const attempt = await loadAttempt(contest._id, req.user.id);
+    if (attempt.status !== 'NOT_STARTED') throw new ApiError(409, 'STARTED', 'Pair your phone before starting the test');
+    if (attempt.phone?.pairedAt && !req.body.repair) throw new ApiError(409, 'PAIRED', 'A phone is already paired');
+    const token = phoneLock.newToken();
+    const expires = new Date(Date.now() + phoneLock.PAIR_TTL_MS);
+    await Attempt.updateOne(
+      { _id: attempt._id },
+      { $set: { phone: { pairHash: phoneLock.hash(token), pairExpiresAt: expires, skipped: false } } }
+    );
+    // Fragment, not query: the token never reaches server logs if a browser opens the link.
+    send(res, { qr: `${config.publicUrl}/lock#${token}`, expiresAt: expires });
+  })
+);
+
+router.post(
+  '/contests/:contestId/phone/skip',
+  requireObjectId('contestId'),
+  asyncHandler(async (req, res) => {
+    const contest = await loadContest(req.params.contestId);
+    if (contest.proctoring.phoneLock !== 'OPTIONAL') throw new ApiError(409, 'PHONE_REQUIRED', 'A locked phone is required for this contest');
+    const attempt = await loadAttempt(contest._id, req.user.id);
+    if (attempt.status !== 'NOT_STARTED') throw new ApiError(409, 'STARTED', 'The test has already started');
+    if (attempt.phone?.pairedAt) throw new ApiError(409, 'PAIRED', 'A phone is already paired');
+    await Attempt.updateOne({ _id: attempt._id }, { $set: { phone: { skipped: true } } });
+    send(res, { state: 'SKIPPED' });
+  })
+);
+
 // ---------- proctoring events + heartbeat ----------
 
 const EVENT_CODES = {
@@ -435,6 +536,7 @@ const EVENT_CODES = {
   NETWORK_OFFLINE: ['LOW', false],
   PAGE_RELOAD: ['LOW', false],
   SPLIT_SCREEN: ['HIGH', true],
+  FOREIGN_APP_ACTIVE: ['HIGH', true],
   SCREENSHOT_KEY: ['MED', true],
 };
 
@@ -504,13 +606,34 @@ router.post(
     const fresh = await Attempt.findOneAndUpdate({ _id: attempt._id, status: 'IN_PROGRESS' }, update, { new: true }).lean();
     if (!fresh) return send(res, { status: 'SUBMITTED' });
 
+    const mode = contest.proctoring.phoneLock;
+    const phoneNow = phoneLock.phoneState(fresh, mode, now);
+    if (phoneNow === 'SILENT') {
+      // Once per silent episode: silentReportedAt is cleared by the next phone heartbeat.
+      if (!fresh.phone?.silentReportedAt) {
+        const claimed = await Attempt.findOneAndUpdate(
+          { _id: fresh._id, 'phone.silentReportedAt': null },
+          { $set: { 'phone.silentReportedAt': new Date(now) }, $inc: { violations: 1, eventCount: 1 } },
+          { new: true }
+        ).lean();
+        if (claimed) {
+          fresh.violations = claimed.violations;
+          await ProctorEvent.create({
+            contestId: contest._id, attemptId: fresh._id, userId: fresh.userId,
+            code: 'PHONE_SILENT', severity: 'HIGH', counted: true, at: new Date(now), meta: {},
+          });
+        }
+      }
+    }
+    const phone = { mode: mode || 'OFF', state: phoneNow, ok: phoneLock.attemptPhoneOk(fresh, phoneNow, mode) };
+
     const lockAt = contest.proctoring.lockAfterViolations;
     if (lockAt > 0 && fresh.violations >= lockAt) {
       const reason = `Locked after ${fresh.violations} integrity violations. Contact the organiser to continue.`;
       await Attempt.updateOne({ _id: attempt._id, status: 'IN_PROGRESS' }, { $set: { status: 'LOCKED', lockedReason: reason } });
       return send(res, { status: 'LOCKED', violations: fresh.violations, lockedReason: reason, serverNow: now });
     }
-    send(res, { status: fresh.status, violations: fresh.violations, deadlineAt: fresh.deadlineAt, serverNow: now });
+    send(res, { status: fresh.status, violations: fresh.violations, deadlineAt: fresh.deadlineAt, serverNow: now, phone });
   })
 );
 

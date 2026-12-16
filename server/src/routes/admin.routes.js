@@ -14,6 +14,8 @@ const { requireAuth, requireRole, forgetNonce, newNonce } = require('../middlewa
 const { ApiError, asyncHandler, send, validate, requireObjectId } = require('../utils/http');
 const { leaderboard, mcqScore } = require('../services/scoring');
 const { findSimilar } = require('../services/plagiarism');
+const { decodeTags, hasZeroWidth } = require('../services/leakmark');
+const { phoneState } = require('../services/phoneLock');
 const { parseParticipants, importParticipants, newAccessCode, toCsv } = require('../services/participants');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
@@ -56,6 +58,9 @@ const contestBody = z.object({
       requireFullscreen: z.boolean(),
       blockPaste: z.boolean(),
       lockAfterViolations: z.number().int().min(0).max(100),
+      leakMark: z.boolean(),
+      aiCanary: z.boolean(),
+      phoneLock: z.enum(['OFF', 'OPTIONAL', 'REQUIRED']),
     })
     .partial()
     .optional(),
@@ -533,6 +538,21 @@ router.post(
   })
 );
 
+// Phone companion: RELEASE lets the phone go now; RESET forgets the phone so the candidate
+// can pair a new one (lost/dead phone). Both only affect the phone, not the test.
+router.post(
+  '/attempts/:attemptId/phone',
+  requireObjectId('attemptId'),
+  validate(z.object({ action: z.enum(['RELEASE', 'RESET']) })),
+  asyncHandler(async (req, res) => {
+    const a = await getAttempt(req.params.attemptId);
+    if (req.body.action === 'RELEASE') a.set('phone.releasedAt', new Date());
+    else a.set('phone', { skipped: false });
+    await a.save();
+    send(res, { ok: true });
+  })
+);
+
 router.post(
   '/attempts/:attemptId/unlock',
   requireObjectId('attemptId'),
@@ -596,7 +616,7 @@ router.get(
     const contest = await getContest(req.params.contestId);
     const [attempts, mcqs, problems, queue] = await Promise.all([
       Attempt.find({ contestId: contest._id })
-        .select('userId status startedAt deadlineAt submittedAt violations lastSeenAt focused mcqAnswers coding browser.seb lockedReason')
+        .select('userId status startedAt deadlineAt submittedAt violations aiCanaryHits phone lastSeenAt focused mcqAnswers coding browser.seb lockedReason')
         .lean(),
       Mcq.find({ contestId: contest._id }).select('correctIndex marks').lean(),
       Problem.find({ contestId: contest._id }).select('title').sort({ order: 1, _id: 1 }).lean(),
@@ -618,6 +638,8 @@ router.get(
         violations: a.violations,
         lockedReason: a.lockedReason,
         seb: a.browser?.seb || false,
+        aiCanaryHits: a.aiCanaryHits || 0,
+        phone: phoneState(a, contest.proctoring?.phoneLock, now),
         mcqAnswered: Object.keys(a.mcqAnswers || {}).length,
         mcqScore: mcqScore(a, mcqs, contest).score,
         coding: problems.map((p) => a.coding?.[String(p._id)]?.score ?? null),
@@ -733,6 +755,54 @@ router.post(
         a: { ...p.a, user: byId.get(String(p.a.userId)) },
         b: { ...p.b, user: byId.get(String(p.b.userId)) },
       })),
+    });
+  })
+);
+
+// Submissions that followed the hidden AI note in a problem statement.
+router.get(
+  '/contests/:contestId/ai-canary',
+  requireObjectId('contestId'),
+  asyncHandler(async (req, res) => {
+    const contest = await getContest(req.params.contestId, '_id');
+    const events = await ProctorEvent.find({ contestId: contest._id, code: 'AI_CANARY' }).sort({ at: -1 }).limit(500).lean();
+    const [users, problems] = await Promise.all([
+      User.find({ _id: { $in: events.map((e) => e.userId) } }).select('name email').lean(),
+      Problem.find({ contestId: contest._id }).select('title').lean(),
+    ]);
+    const byId = new Map(users.map((u) => [String(u._id), u]));
+    const pTitle = new Map(problems.map((p) => [String(p._id), p.title]));
+    send(res, {
+      hits: events.map((e) => ({
+        attemptId: e.attemptId,
+        at: e.at,
+        kind: e.meta?.kind,
+        match: e.meta?.match,
+        token: e.meta?.token,
+        problem: pTitle.get(String(e.meta?.problemId)) || '—',
+        user: byId.get(String(e.userId)),
+      })),
+    });
+  })
+);
+
+// Paste leaked text (a forwarded message, a ChatGPT prompt...) and find whose paper it came from.
+router.post(
+  '/leak-check',
+  validate(z.object({ text: z.string().min(1).max(200_000) })),
+  asyncHandler(async (req, res) => {
+    const ids = decodeTags(req.body.text).slice(0, 50);
+    const attempts = await Attempt.find({ _id: { $in: ids } }).select('contestId userId status').lean();
+    const [users, contests] = await Promise.all([
+      User.find({ _id: { $in: attempts.map((a) => a.userId) } }).select('name email').lean(),
+      Contest.find({ _id: { $in: attempts.map((a) => a.contestId) } }).select('title').lean(),
+    ]);
+    const u = new Map(users.map((x) => [String(x._id), x]));
+    const c = new Map(contests.map((x) => [String(x._id), x.title]));
+    send(res, {
+      hasHiddenMarks: hasZeroWidth(req.body.text),
+      matches: attempts.map((a) => ({ attemptId: a._id, status: a.status, contest: c.get(String(a.contestId)), user: u.get(String(a.userId)) })),
+      unknownTags: ids.length - attempts.length,
     });
   })
 );

@@ -5,6 +5,7 @@ import { PageLoader, useToast } from './components/ui';
 import Login from './pages/Login';
 import CandidateHome from './pages/candidate/CandidateHome';
 import Lobby from './pages/candidate/Lobby';
+import LockLanding from './pages/LockLanding';
 import Zix from './components/Zix';
 
 // Heavy pages (Monaco editor, admin tables) load on demand.
@@ -47,6 +48,7 @@ export default function App() {
   return (
     <Suspense fallback={<PageLoader label="Loading page…" />}>
       <Routes>
+        <Route path="/lock" element={<LockLanding />} />
         <Route path="/login" element={user ? <Navigate to={home} replace /> : <Login />} />
         <Route path="/home" element={<Guard role="CANDIDATE"><CandidateHome /></Guard>} />
         <Route path="/contest/:contestId" element={<Guard role="CANDIDATE"><Lobby /></Guard>} />

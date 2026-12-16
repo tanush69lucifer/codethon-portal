@@ -4,6 +4,7 @@ import { api } from '../../lib/api';
 import { fmtDate, fmtDuration, md } from '../../lib/format';
 import { isSebUserAgent } from '../../lib/seb';
 import TopBar from '../../components/TopBar';
+import PhoneLockCard from '../../components/PhoneLockCard';
 import { IrField, SpectrumDefs } from '../../components/Spectrum';
 import { ErrorState, PageLoader, StatusBadge, useAsync } from '../../components/ui';
 import {
@@ -27,6 +28,7 @@ export default function Lobby() {
   const navigate = useNavigate();
   const { data, error, loading, reload } = useAsync(() => api('GET', `/c/contests/${contestId}`), [contestId]);
   const [agree, setAgree] = useState(false);
+  const [phoneOk, setPhoneOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [startError, setStartError] = useState(null);
   const [now, setNow] = useState(Date.now());
@@ -48,6 +50,8 @@ export default function Lobby() {
   const opensIn = new Date(contest.startAt).getTime() - serverNow;
   const policy = contest.proctoring?.browserPolicy;
   const needsSeb = policy === 'SEB_REQUIRED' && !browser.seb;
+  const phoneMode = contest.proctoring?.phoneLock || 'OFF';
+  const phoneBlocks = phoneMode !== 'OFF' && !phoneOk;
   const sebLink = sebConfigUrl ? `${window.location.protocol === 'https:' ? 'sebs' : 'seb'}://${window.location.host}${sebConfigUrl}` : null;
 
   const start = async () => {
@@ -147,6 +151,9 @@ export default function Lobby() {
                 {contest.proctoring?.blockPaste !== false && (
                   <li><IconLock size={15} /> Pasting from outside the editor and copying the paper are blocked.</li>
                 )}
+                {phoneMode !== 'OFF' && (
+                  <li><IconLock size={15} /> {phoneMode === 'REQUIRED' ? 'Your phone must stay locked with the Codezis Lock app.' : 'If you have a phone with you, it must stay locked with the Codezis Lock app.'} Unlocking it is recorded.</li>
+                )}
                 <li><IconSave size={15} /> MCQ answers and code drafts save automatically as you go.</li>
                 <li><IconClock size={15} /> The timer keeps running even if you close the page. It auto-submits at zero.</li>
               </ul>
@@ -188,6 +195,10 @@ export default function Lobby() {
               </div>
             )}
 
+            {attempt.status === 'NOT_STARTED' && phoneMode !== 'OFF' && (
+              <PhoneLockCard contestId={contestId} mode={phoneMode} onReady={setPhoneOk} />
+            )}
+
             {attempt.status === 'NOT_STARTED' && (
               <div className="card stack" style={{ gap: 14 }}>
                 <h3 className="cz-section-title" style={{ margin: 0 }}><IconCheck size={16} /> Ready check</h3>
@@ -209,10 +220,11 @@ export default function Lobby() {
                     <IconClock size={16} /> Opens in {fmtDuration(opensIn)}
                   </button>
                 ) : (
-                  <button className="btn primary lg cz-start" disabled={!agree || busy || needsSeb} onClick={start}>
+                  <button className="btn primary lg cz-start" disabled={!agree || busy || needsSeb || phoneBlocks} onClick={start}>
                     {busy ? <><span className="cz-spinner" /> Starting…</> : <>I understand — Start test <IconArrowRight size={16} /></>}
                   </button>
                 )}
+                {phoneBlocks && <span className="muted small" style={{ textAlign: 'center' }}>Lock your phone first (step above).</span>}
                 <span className="muted small" style={{ textAlign: 'center' }}>
                   The timer starts when you press Start and keeps running even if you close the page.
                 </span>

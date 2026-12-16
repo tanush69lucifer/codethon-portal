@@ -73,3 +73,71 @@ test('class detection + seb hash', () => {
   assert.strictEqual(detectClass('class X {}'), 'Main');
   assert.strictEqual(sha256('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
+
+test('leakmark: invisible tag survives markdown and copy, code blocks untouched', () => {
+  const { encodeTag, decodeTags, markText } = require('../src/services/leakmark');
+  const id = '65f1a2b3c4d5e6f708192a3b';
+  const tag = encodeTag(id);
+  assert.equal(tag.length, 54);
+  const md = '# Sum of evens\nRead **n** numbers and print the sum.\n\n```java\nint x = 1;\n```\n| a | b |\n- one item here';
+  const marked = markText(md, tag);
+  assert.ok(marked.includes('```java\nint x = 1;\n```'), 'code fence unchanged');
+  assert.ok(marked.includes('| a | b |'), 'table unchanged');
+  const visible = marked.replace(/[​‌‍⁠⁢⁣]/g, '');
+  assert.equal(visible, md, 'nothing visible changes');
+  // Leak = a copied fragment, mixed with other text.
+  const leaked = 'bro solve this: ' + marked.split('\n')[1] + ' pls';
+  assert.deepEqual(decodeTags(leaked), [id]);
+  assert.deepEqual(decodeTags(markText('42', tag)), [id]);
+  // Corrupted tag is rejected by the checksum.
+  assert.deepEqual(decodeTags(tag.slice(0, 10) + '​' + tag.slice(11)), []);
+});
+
+test('leakmark: AI canary is per attempt and detected in code', () => {
+  const { canaryFor, findCanary } = require('../src/services/leakmark');
+  const a = canaryFor('65f1a2b3c4d5e6f708192a3b');
+  const b = canaryFor('65f1a2b3c4d5e6f708192a3c');
+  assert.match(a.varName, /^zx[a-z]{4}Total$/);
+  assert.notEqual(a.varName, b.varName);
+  assert.equal(findCanary('int sum = 0; System.out.println(sum);', a), null);
+  assert.deepEqual(findCanary(`// ${a.marker}\nlong ${a.varName} = 0;`, a), { match: 'own', token: a.varName });
+  assert.equal(findCanary(`long ${b.varName} = 0;`, a).match, 'other');
+});
+
+test('phone lock states and rules', () => {
+  const { phoneState, phoneOk, shouldRelease } = require('../src/services/phoneLock');
+  const now = Date.now();
+  const at = (ms) => new Date(now - ms);
+  assert.equal(phoneState({}, 'OFF', now), 'OFF');
+  assert.equal(phoneState({}, 'REQUIRED', now), 'NONE');
+  assert.equal(phoneState({ phone: { pairHash: 'x', pairExpiresAt: new Date(now + 60_000) } }, 'REQUIRED', now), 'WAITING');
+  assert.equal(phoneState({ phone: { pairHash: 'x', pairExpiresAt: at(1) } }, 'REQUIRED', now), 'NONE');
+  assert.equal(phoneState({ phone: { pairedAt: at(9000), lastBeatAt: at(3000), locked: true } }, 'REQUIRED', now), 'LOCKED');
+  assert.equal(phoneState({ phone: { pairedAt: at(9000), lastBeatAt: at(3000), locked: false } }, 'REQUIRED', now), 'UNLOCKED');
+  assert.equal(phoneState({ phone: { pairedAt: at(90000), lastBeatAt: at(60000), locked: true } }, 'REQUIRED', now), 'SILENT');
+  assert.equal(phoneState({ phone: { skipped: true } }, 'OPTIONAL', now), 'SKIPPED');
+
+  assert.ok(phoneOk('OFF', 'OFF'));
+  assert.ok(phoneOk('SKIPPED', 'OPTIONAL'));
+  assert.ok(!phoneOk('SKIPPED', 'REQUIRED'));
+  assert.ok(!phoneOk('NONE', 'OPTIONAL'));
+  assert.ok(!phoneOk('UNLOCKED', 'OPTIONAL'));
+  assert.ok(phoneOk('LOCKED', 'REQUIRED'));
+  const { attemptPhoneOk } = require('../src/services/phoneLock');
+  // Phone lock switched on mid-contest: people already writing are not frozen.
+  assert.ok(attemptPhoneOk({ status: 'IN_PROGRESS' }, 'NONE', 'REQUIRED'));
+  assert.ok(!attemptPhoneOk({ status: 'NOT_STARTED' }, 'NONE', 'REQUIRED'));
+  assert.ok(!attemptPhoneOk({ status: 'IN_PROGRESS' }, 'UNLOCKED', 'REQUIRED'));
+  assert.ok(!attemptPhoneOk({ status: 'IN_PROGRESS' }, 'SILENT', 'OPTIONAL'));
+
+  assert.ok(!shouldRelease({ status: 'NOT_STARTED', phone: {} }, 'REQUIRED', now));
+  assert.ok(!shouldRelease({ status: 'IN_PROGRESS', deadlineAt: new Date(now + 60_000), phone: {} }, 'REQUIRED', now));
+  assert.ok(shouldRelease({ status: 'IN_PROGRESS', deadlineAt: at(1000), phone: {} }, 'REQUIRED', now));
+  assert.ok(shouldRelease({ status: 'SUBMITTED', phone: {} }, 'REQUIRED', now));
+  // Auto-locked attempt keeps the phone locked (admin may unlock the attempt).
+  assert.ok(!shouldRelease({ status: 'LOCKED', phone: {} }, 'REQUIRED', now));
+  // Paired but never started: released once the contest window is over.
+  assert.ok(!shouldRelease({ status: 'NOT_STARTED', phone: {} }, 'REQUIRED', now, 0, new Date(now + 60_000)));
+  assert.ok(shouldRelease({ status: 'NOT_STARTED', phone: {} }, 'REQUIRED', now, 0, at(1000)));
+  assert.ok(shouldRelease({ status: 'IN_PROGRESS', phone: { releasedAt: at(1) } }, 'REQUIRED', now));
+});

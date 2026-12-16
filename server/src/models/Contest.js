@@ -37,6 +37,12 @@ const contestSchema = new mongoose.Schema(
       blockPaste: { type: Boolean, default: true },
       // Lock the attempt after this many serious violations (0 = never auto-lock, flag only).
       lockAfterViolations: { type: Number, default: 6, min: 0 },
+      // Invisible per-candidate tag hidden in the question text (see services/leakmark.js).
+      leakMark: { type: Boolean, default: true },
+      // Hidden note to AI assistants in coding problems; submissions that follow it are flagged.
+      aiCanary: { type: Boolean, default: true },
+      // QR-paired phone companion app: OFF, OPTIONAL (no phone is fine) or REQUIRED.
+      phoneLock: { type: String, enum: ['OFF', 'OPTIONAL', 'REQUIRED'], default: 'OFF' },
     },
     sebConfigFile: { type: Buffer, select: false }, // optional .seb file served to candidates
     sebConfigFileName: { type: String, default: '' },

@@ -1,4 +1,4 @@
-import { watchSplitScreen } from './splitScreen';
+import { watchSplitScreen, watchForeignFocus } from './splitScreen';
 
 // In-browser integrity detector (ported + trimmed from Browser_overlay_detection_dashboard).
 // Emits small signals only: never keystrokes, typed code, clipboard contents or page text.
@@ -138,9 +138,13 @@ export function startDetector({ onSignal, blockPaste = true, isSeb = false, edit
 
   // ---- split-screen / floating window on phones and tablets ----
   cleanups.push(
-    watchSplitScreen((split) => {
-      if (split) emit('SPLIT_SCREEN', { where: where(), w: window.innerWidth, h: window.innerHeight });
+    watchSplitScreen((split, reason) => {
+      if (split) emit('SPLIT_SCREEN', { where: where(), w: window.innerWidth, h: window.innerHeight, reason });
     })
+  );
+  // Test still visible but another app has focus (split screen, chat bubble, pop-up window).
+  cleanups.push(
+    watchForeignFocus((ms) => emit('FOREIGN_APP_ACTIVE', { where: where(), ms }))
   );
 
   // ---- devtools heuristic (docked devtools shrink the viewport) ----

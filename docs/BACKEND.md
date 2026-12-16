@@ -165,7 +165,7 @@ Every exam action (`paper`, `mcq`, `drafts`, `run`, `submit`) goes through `acti
 
 The detector lives in `client/src/proctor/detector.js` and is batched by `useProctor.js`. The full list of codes and severities is `EVENT_CODES` in `candidate.routes.js`.
 
-- Counted towards auto-lock (one count per code per 5 s): TAB_HIDDEN, FULLSCREEN_EXIT, MULTI_SCREEN, EXTENSION_IFRAME, KNOWN_FINGERPRINT, OVERLAY_NODE, SPLIT_SCREEN, SCREENSHOT_KEY.
+- Counted towards auto-lock (one count per code per 5 s): TAB_HIDDEN, FULLSCREEN_EXIT, MULTI_SCREEN, EXTENSION_IFRAME, KNOWN_FINGERPRINT, OVERLAY_NODE, SPLIT_SCREEN, FOREIGN_APP_ACTIVE, SCREENSHOT_KEY.
 - Logged only: WINDOW_BLUR, PASTE_BLOCKED, COPY_BLOCKED, CONTEXT_MENU, SHORTCUT_BLOCKED, DEVTOOLS_SUSPECTED, FOREIGN_SHADOW_ROOT, DOM_INJECTION, NOT_SEB, NETWORK_OFFLINE, PAGE_RELOAD.
 - `lockAfterViolations` (0 = off) sets the attempt to LOCKED. An admin can unlock it, add time or force-submit from Live monitor.
 - Paste: outside text is blocked. Text the candidate copied inside the editor can be pasted back.
@@ -189,3 +189,10 @@ The detector lives in `client/src/proctor/detector.js` and is batched by `usePro
 - **Another language:** add a second runner image plus a `language` switch in `sandbox.js`/`judge.js`. The `Submission.language` field already exists.
 - **Live push instead of polling:** add Socket.IO in `index.js` and emit from `worker.js` via a Mongo change stream.
 - **Multi-tenant SaaS:** add `orgId` to every model, an `ORG_ADMIN` role, and scope every admin query by `orgId`. See docs/PLAN.md.
+
+## Anti-cheat additions (Dec 2026)
+
+- **Split screen (phones):** four signals in `client/src/proctor/splitScreen.js`: window smaller than any phone, window vs screen, shrink vs the largest size seen this session, and "page visible but another app has focus" (`FOREIGN_APP_ACTIVE`). Works even when Android reports the window size as the screen size, and while the code editor has focus.
+- **Leak tag:** `services/leakmark.js` hides the attempt id in question text as zero-width characters (never inside code). Admin → Integrity → *Leak check* decodes pasted text. Contest setting `proctoring.leakMark`.
+- **AI canary:** each coding statement carries a hidden note to AI tools asking for a per-attempt variable name / comment. Run and Submit scan for it and log `AI_CANARY` (HIGH, not counted, `Attempt.aiCanaryHits`). Admin → Integrity → *AI canary hits*; "AI" badge in Monitor. Setting `proctoring.aiCanary`.
+- **Phone lock:** `proctoring.phoneLock` = OFF | OPTIONAL | REQUIRED. Lobby QR → `mobile/codezis_lock` app → `POST /api/phone/pair`, then `POST /api/phone/beat` every 5 s. Start is refused (`PHONE_NOT_LOCKED`) until the phone is locked (or skipped in OPTIONAL). Unlock mid-test → `PHONE_UNLOCKED` (HIGH, counted) and the exam gates until re-locked; no beat for 20 s → `PHONE_SILENT` (HIGH, counted once per silent episode; admin can reset violations if a phone simply died). Phone is released on submit, time-up, contest end, or admin *Free phone*; an auto-LOCKED attempt keeps the phone locked so an admin unlock can't leave it free. Candidates who started before phone lock was switched on are not gated. Phone heartbeats skip the shared per-IP limit and have their own per-phone limit (40/min). Admin *Reset phone* re-pairs before start.

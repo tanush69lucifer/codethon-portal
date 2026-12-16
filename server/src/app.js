@@ -63,6 +63,8 @@ app.use(
     limit: Number(process.env.API_RATE_PER_IP_PER_MIN) || 20000,
     standardHeaders: false,
     legacyHeaders: false,
+    // Phone heartbeats have their own per-phone limit (routes/phone.routes.js).
+    skip: (req) => req.path.startsWith('/phone/'),
     handler: tooMany,
   })
 );
@@ -71,6 +73,7 @@ app.get('/health', (req, res) => res.json({ ok: true, data: { status: 'up', time
 app.use('/api/auth', require('./routes/auth.routes'));
 app.use('/api/public', require('./routes/public.routes'));
 app.use('/api/c', require('./routes/candidate.routes'));
+app.use('/api/phone', require('./routes/phone.routes'));
 app.use('/api/admin', require('./routes/admin.routes'));
 app.use('/api', notFound);
 

@@ -78,7 +78,7 @@ export default function MonitorTab({ contest }) {
           <table>
             <thead>
               <tr>
-                <th>Candidate</th><th>Status</th><th>Seen</th><th>Time left</th><th>⚠</th><th>MCQ</th>
+                <th>Candidate</th><th>Status</th><th>Seen</th><th>Time left</th><th>⚠</th><th>Phone</th><th>MCQ</th>
                 {data.problems.map((p, i) => <th key={p._id} title={p.title}>{String.fromCharCode(65 + i)}</th>)}
                 <th>Actions</th>
               </tr>
@@ -98,7 +98,11 @@ export default function MonitorTab({ contest }) {
                   </td>
                   <td className="small">{fmtAgo(r.lastSeenAt, data.serverNow)}</td>
                   <td className="num small">{r.status === 'IN_PROGRESS' && r.deadlineAt ? fmtDuration(new Date(r.deadlineAt).getTime() - data.serverNow) : '—'}</td>
-                  <td>{r.violations ? <span className={`badge ${r.violations >= 3 ? 'bad' : 'warn'}`}>{r.violations}</span> : <span className="muted">0</span>}</td>
+                  <td>
+                    {r.violations ? <span className={`badge ${r.violations >= 3 ? 'bad' : 'warn'}`}>{r.violations}</span> : <span className="muted">0</span>}
+                    {r.aiCanaryHits > 0 && <span className="badge bad" title="Code followed the hidden AI note (see Integrity)" style={{ marginLeft: 4 }}>AI</span>}
+                  </td>
+                  <td className="small"><PhoneBadge state={r.phone} /></td>
                   <td className="num small">{r.mcqAnswered}/{data.totalMcq}<div className="muted">{r.mcqScore}</div></td>
                   {r.coding.map((v, i) => <td key={i} className="num">{v ?? <span className="muted">—</span>}</td>)}
                   <td onClick={(e) => e.stopPropagation()}>
@@ -112,6 +116,12 @@ export default function MonitorTab({ contest }) {
                           if (m > 0) act(() => api('POST', `/admin/attempts/${r.attemptId}/extra-time`, { minutes: m }), `+${m} min`);
                         }}>+Time</button>
                       )}
+                      {['LOCKED', 'UNLOCKED', 'SILENT'].includes(r.phone) && (
+                        <button className="btn sm" title="Let the candidate's phone go now" onClick={() => window.confirm(`Release ${r.user.name}'s phone?`) && act(() => api('POST', `/admin/attempts/${r.attemptId}/phone`, { action: 'RELEASE' }), 'Phone released')}>Free phone</button>
+                      )}
+                      {r.status === 'NOT_STARTED' && !['OFF', 'NONE'].includes(r.phone) && (
+                        <button className="btn sm" title="Forget the paired phone so a new one can be paired" onClick={() => window.confirm(`Reset ${r.user.name}'s phone pairing?`) && act(() => api('POST', `/admin/attempts/${r.attemptId}/phone`, { action: 'RESET' }), 'Phone reset')}>Reset phone</button>
+                      )}
                       {['IN_PROGRESS', 'LOCKED'].includes(r.status) && (
                         <button className="btn sm danger" onClick={() => window.confirm(`Force-submit ${r.user.name}?`) && act(() => api('POST', `/admin/attempts/${r.attemptId}/force-submit`), 'Submitted')}>End</button>
                       )}
@@ -119,7 +129,7 @@ export default function MonitorTab({ contest }) {
                   </td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={8 + data.problems.length} className="muted">No candidates match.</td></tr>}
+              {!rows.length && <tr><td colSpan={9 + data.problems.length} className="muted">No candidates match.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -139,4 +149,19 @@ export default function MonitorTab({ contest }) {
       {detail && <AttemptDetail attemptId={detail} problems={data.problems} onClose={() => setDetail(null)} />}
     </div>
   );
+}
+
+const PHONE_LABEL = {
+  OFF: ['—', 'muted'],
+  NONE: ['not paired', 'muted'],
+  WAITING: ['QR shown', 'muted'],
+  SKIPPED: ['no phone', 'muted'],
+  LOCKED: ['🔒 locked', 'ok'],
+  UNLOCKED: ['unlocked', 'bad'],
+  SILENT: ['no signal', 'warn'],
+  RELEASED: ['released', 'muted'],
+};
+function PhoneBadge({ state }) {
+  const [label, tone] = PHONE_LABEL[state] || [state || '—', 'muted'];
+  return tone === 'muted' ? <span className="muted">{label}</span> : <span className={`badge ${tone}`}>{label}</span>;
 }

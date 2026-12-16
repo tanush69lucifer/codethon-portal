@@ -1,0 +1,11 @@
+import test from 'node:test'; import assert from 'node:assert';
+const m = await import(new URL('../src/proctor/splitScreen.js', import.meta.url));
+const r = m.splitReason;
+test('normal phone portrait', () => assert.equal(r({innerW:393,innerH:760,screenW:393,screenH:852,base:{w:393,h:760},typing:false}), ''));
+test('keyboard open while typing is not split', () => assert.equal(r({innerW:393,innerH:420,screenW:393,screenH:852,base:{w:393,h:760},typing:true}), ''));
+test('android lies about screen size, half height', () => assert.equal(r({innerW:393,innerH:380,screenW:393,screenH:380,base:{w:393,h:760},typing:false}), 'ABSOLUTE'));
+test('baseline shrink even when screen lies', () => assert.equal(r({innerW:768,innerH:500,screenW:768,screenH:500,base:{w:768,h:960},typing:false}), 'BASELINE'));
+test('typing in editor still catches width split (tablet side by side)', () => assert.equal(r({innerW:500,innerH:1000,screenW:1024,screenH:1366,base:{w:1024,h:1300},typing:true}), 'SCREEN'));
+test('started already in split (no baseline), lying screen', () => assert.equal(r({innerW:412,innerH:430,screenW:412,screenH:430,base:{w:0,h:0},typing:false}), 'ABSOLUTE'));
+test('iPhone SE safari normal', () => assert.equal(r({innerW:375,innerH:548,screenW:375,screenH:667,base:{w:375,h:548},typing:false}), ''));
+test('landscape phone normal', () => assert.equal(r({innerW:844,innerH:340,screenW:390,screenH:844,base:{w:844,h:340},typing:false}), ''));

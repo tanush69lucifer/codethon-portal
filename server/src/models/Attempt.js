@@ -29,6 +29,21 @@ const attemptSchema = new mongoose.Schema(
     lastImprovementAt: Date, // when total coding score last went up (tie-break)
 
     violations: { type: Number, default: 0 },
+    aiCanaryHits: { type: Number, default: 0 },
+    // Phone companion (see services/phoneLock.js). Tokens are stored hashed.
+    phone: {
+      pairHash: { type: String, default: '', index: true },
+      pairExpiresAt: Date,
+      secretHash: { type: String, default: '', index: true },
+      platform: { type: String, default: '' }, // android | ios
+      model: { type: String, default: '' },
+      pairedAt: Date,
+      lastBeatAt: Date,
+      locked: { type: Boolean, default: false },
+      skipped: { type: Boolean, default: false },
+      releasedAt: Date,
+      silentReportedAt: Date,
+    }, // submissions that followed the hidden AI note
     eventCount: { type: Number, default: 0 },
     lastSeenAt: Date,
     focused: { type: Boolean, default: true },

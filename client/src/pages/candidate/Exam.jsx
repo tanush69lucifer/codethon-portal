@@ -180,6 +180,7 @@ export default function Exam() {
   const needFullscreen = Boolean(proctoring?.requireFullscreen && !isSeb && document.fullscreenEnabled);
   const [windowFocused, setWindowFocused] = useState(true);
   const [splitScreen, setSplitScreen] = useState(false);
+  const [phoneState, setPhoneState] = useState(null); // { mode, state, ok } from the server heartbeat
   useEffect(() => watchSplitScreen(setSplitScreen), []);
   useEffect(() => {
     const onFs = () => setFullscreen(Boolean(document.fullscreenElement));
@@ -198,9 +199,22 @@ export default function Exam() {
     };
   }, []);
 
+  // While the phone gate is up, check every 3s so the test resumes quickly after re-locking.
+  const phoneGateUp = Boolean(phoneState && phoneState.mode !== 'OFF' && !phoneState.ok);
+  useEffect(() => {
+    if (!phoneGateUp) return undefined;
+    const t = setInterval(() => {
+      api('GET', `/c/contests/${contestId}/phone`)
+        .then((p) => setPhoneState({ mode: p.mode, state: p.state, ok: p.ok }))
+        .catch(() => {});
+    }, 3000);
+    return () => clearInterval(t);
+  }, [phoneGateUp, contestId]);
+
   const onServer = useCallback(
     (res) => {
       if (typeof res.violations === 'number') setViolations(res.violations);
+      if (res.phone) setPhoneState(res.phone);
       if (res.deadlineAt) setDeadline(new Date(res.deadlineAt).getTime());
       if (res.serverNow) setOffset(res.serverNow - Date.now());
       if (res.status === 'LOCKED') {
@@ -223,6 +237,7 @@ export default function Exam() {
       KNOWN_FINGERPRINT: 'An assistant extension was detected on this page. Disable it.',
       OVERLAY_NODE: 'Something is drawing over the test page. Close other tools and extensions.',
       SPLIT_SCREEN: 'Split screen or a floating window was detected. This has been recorded.',
+      FOREIGN_APP_ACTIVE: 'Another app was open next to the test. This has been recorded.',
       SCREENSHOT_KEY: 'Screenshots are not allowed. This has been recorded.',
     }[sig.code];
     if (msg) {
@@ -341,7 +356,8 @@ export default function Exam() {
   const lockAt = proctoring?.lockAfterViolations || 0;
   const notInFullscreen = needFullscreen && !fullscreen;
   const focusLost = !isSeb && !windowFocused;
-  const blocked = notInFullscreen || focusLost || splitScreen;
+  const phoneBlocked = Boolean(phoneState && phoneState.mode !== 'OFF' && !phoneState.ok);
+  const blocked = notInFullscreen || focusLost || splitScreen || phoneBlocked;
   // Purely visual: share of the attempt window still left (for the timer bar).
   const startedAt = paper.attempt?.startedAt ? new Date(paper.attempt.startedAt).getTime() : 0;
   const totalMs = startedAt && deadline > startedAt ? deadline - startedAt : 0;
@@ -453,15 +469,19 @@ export default function Exam() {
         <div className="gate">
           <div className="cz-gate-card">
             <span className="cz-icon-ring"><IconMaximize size={26} /></span>
-            <h2>{splitScreen ? 'Exit split screen' : notInFullscreen ? 'Return to fullscreen' : '⚠️ Exam Suspended: Focus Lost'}</h2>
+            <h2>{phoneBlocked && !splitScreen ? 'Lock your phone again' : splitScreen ? 'Exit split screen' : notInFullscreen ? 'Return to fullscreen' : '⚠️ Exam Suspended: Focus Lost'}</h2>
             <p>
-              {splitScreen
+              {phoneBlocked && !splitScreen
+                ? phoneState.state === 'SILENT'
+                  ? 'We lost the signal from your phone. Open the Codezis Lock app and keep it connected. If your phone died, tell the organiser.'
+                  : 'Your phone was unlocked. Open the Codezis Lock app and tap Lock phone. The unlock was recorded as a violation. The test continues once the phone is locked.'
+                : splitScreen
                 ? 'The test only runs full screen. Close split screen or the floating window to continue. This is recorded as a violation.'
                 : notInFullscreen
                 ? 'The test must stay in fullscreen. Leaving fullscreen is recorded as a violation.'
                 : 'You switched windows, opened a screenshot/overlay tool, or clicked outside the exam. Click below to resume.'}
             </p>
-            {!splitScreen && (<button
+            {!splitScreen && !phoneBlocked && (<button
               className="btn primary lg"
               onClick={() => {
                 window.focus();

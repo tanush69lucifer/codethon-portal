@@ -15,7 +15,7 @@ export function defaultContest() {
     published: false,
     mcq: { marks: 1, negative: 0, shuffleQuestions: true, shuffleOptions: true },
     coding: { maxRunsPerMinute: 6, submitCooldownSec: 20, maxSubmissionsPerProblem: 30, wrongSubmissionPenaltyMin: 0 },
-    proctoring: { browserPolicy: 'SEB_REQUIRED', sebConfigKeys: [], requireFullscreen: true, blockPaste: true, lockAfterViolations: 6 },
+    proctoring: { browserPolicy: 'SEB_REQUIRED', sebConfigKeys: [], requireFullscreen: true, blockPaste: true, lockAfterViolations: 6, leakMark: true, aiCanary: true, phoneLock: 'OFF' },
   };
 }
 
@@ -24,6 +24,7 @@ const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-
 export default function ContestForm({ initial, onSubmit, submitLabel = 'Save' }) {
   const [f, setF] = useState(() => ({
     ...initial,
+    proctoring: { leakMark: true, aiCanary: true, phoneLock: 'OFF', ...initial.proctoring },
     startLocal: toLocalInput(initial.startAt),
     endLocal: toLocalInput(initial.endAt),
     keysText: (initial.proctoring?.sebConfigKeys || []).join('\n'),
@@ -126,6 +127,15 @@ export default function ContestForm({ initial, onSubmit, submitLabel = 'Save' })
         </label>
         <label className="check"><input type="checkbox" checked={f.proctoring.requireFullscreen} onChange={(e) => setIn('proctoring', 'requireFullscreen', e.target.checked)} />Force fullscreen (non-SEB browsers)</label>
         <label className="check"><input type="checkbox" checked={f.proctoring.blockPaste} onChange={(e) => setIn('proctoring', 'blockPaste', e.target.checked)} />Block paste from outside the editor</label>
+        <label className="check"><input type="checkbox" checked={f.proctoring.leakMark} onChange={(e) => setIn('proctoring', 'leakMark', e.target.checked)} />Invisible leak tag in question text (trace copied questions back to the candidate)</label>
+        <label className="check"><input type="checkbox" checked={f.proctoring.aiCanary} onChange={(e) => setIn('proctoring', 'aiCanary', e.target.checked)} />AI canary (hidden note to AI tools; flags code that follows it)</label>
+        <label className="field">Phone lock (companion app via QR)
+          <select className="select" value={f.proctoring.phoneLock} onChange={(e) => setIn('proctoring', 'phoneLock', e.target.value)}>
+            <option value="OFF">Off</option>
+            <option value="OPTIONAL">Optional: candidates without a phone can skip</option>
+            <option value="REQUIRED">Required: test starts only with a locked phone</option>
+          </select>
+        </label>
       </div>
       <label className="field">SEB Config Key(s), one per line (64 hex chars, from the SEB Config Tool)
         <textarea className="textarea" rows={2} value={f.keysText} onChange={(e) => set('keysText', e.target.value)} placeholder="Leave empty during setup; without it only the SEB user agent is checked" />
