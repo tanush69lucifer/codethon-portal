@@ -8,6 +8,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const PORT = Number(process.env.PORT) || 4400;
 const DIST = path.resolve(__dirname, '..', 'client', 'dist');
@@ -27,11 +28,25 @@ const contest = {
   proctoring: { requireFullscreen: false, blockPaste: true, browserPolicy: 'ANY', phoneLock: 'OPTIONAL' },
 };
 let attempt = { status: 'NOT_STARTED' };
-// Phone lock demo: a "phone" pairs and locks itself ~6 s after the QR is shown.
-let phone = { state: 'NONE', qrAt: 0 };
+// Phone lock demo: the QR points at this laptop on your Wi-Fi. Scan it with the phone's
+// normal camera, tap "Pair (demo)" on the page that opens, and the lobby flips to locked.
+// Set PHONE_DEMO=auto to get the old behaviour (fake phone locks itself after 6 s).
+const AUTO_PHONE = process.env.PHONE_DEMO === 'auto';
+function lanIp() {
+  if (process.env.PHONE_HOST) return process.env.PHONE_HOST; // e.g. set PHONE_HOST=192.168.1.7
+  const all = Object.values(os.networkInterfaces()).flat().filter((a) => a && a.family === 'IPv4' && !a.internal);
+  // Prefer home/college Wi-Fi ranges; 172.x is often WSL / Hyper-V on Windows.
+  for (const re of [/^192\.168\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./]) {
+    const hit = all.find((a) => re.test(a.address));
+    if (hit) return hit.address;
+  }
+  return 'localhost';
+}
+const LAN = `http://${lanIp()}:${PORT}`;
+let phone = { state: 'NONE', qrAt: 0, token: '' };
 const phoneNow = () => {
-  if (phone.state === 'WAITING' && now() - phone.qrAt > 6000) phone = { ...phone, state: 'LOCKED', model: 'Demo phone' };
-  return { mode: 'OPTIONAL', state: phone.state, model: phone.model || '', platform: 'android' };
+  if (AUTO_PHONE && phone.state === 'WAITING' && now() - phone.qrAt > 6000) phone = { ...phone, state: 'LOCKED', model: 'Demo phone' };
+  return { mode: 'OPTIONAL', state: phone.state, ok: ['LOCKED', 'SKIPPED'].includes(phone.state), model: phone.model || '', platform: 'android' };
 };
 const QS = [
   ['What does this program print?\n\n```java\nint x = 5;\nSystem.out.println(x++ + ++x);\n```', ['10', '11', '12', '13']],
@@ -62,8 +77,16 @@ function api(method, url, body) {
   if (url === '/c/contests/c1') return { contest, attempt, browser: { seb: false }, counts: { mcq: 30, problems: 3 }, serverNow: now() };
   if (url === '/c/contests/c1/phone') return phoneNow();
   if (url === '/c/contests/c1/phone/qr') {
-    phone = { state: 'WAITING', qrAt: now() };
-    return { qr: 'https://codezis.genzis.in/lock#preview-demo-token-0000', expiresAt: iso(now() + 600e3) };
+    const token = `demo${Math.random().toString(36).slice(2, 14)}${Math.random().toString(36).slice(2, 10)}`;
+    phone = { state: 'WAITING', qrAt: now(), token };
+    return { qr: `${LAN}/lock#${token}`, expiresAt: iso(now() + 600e3) };
+  }
+  // Tells the /lock page it may show the "Pair (demo)" button. The real server has no such route.
+  if (url === '/public/phone-demo') return { demo: true };
+  if (url === '/phone/pair') {
+    if (!body?.token || body.token !== phone.token || phone.state !== 'WAITING') return { error: 'This QR is old. Tap New code on the laptop and scan again.' };
+    phone = { ...phone, state: 'LOCKED', model: String(body.model || 'Your phone').slice(0, 40) };
+    return { paired: true, contest: contest.title, candidate: 'Tanush Bhardwaj' };
   }
   if (url === '/c/contests/c1/phone/skip') { phone = { state: 'SKIPPED' }; return { state: 'SKIPPED' }; }
   if (url === '/c/contests/c1/start') {
@@ -117,4 +140,7 @@ http.createServer((req, res) => {
   if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html');
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
-}).listen(PORT, () => console.log(`Codezis preview → http://localhost:${PORT}  (any email + code logs in)`));
+}).listen(PORT, () => {
+  console.log(`Codezis preview → http://localhost:${PORT}  (any email + code logs in)`);
+  console.log(`Phone demo: QR codes point to ${LAN}. Keep the phone on the same Wi-Fi.${LAN.includes('localhost') ? ' (No Wi-Fi address found!)' : ''}`);
+});
